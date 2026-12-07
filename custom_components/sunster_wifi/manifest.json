@@ -1,0 +1,13 @@
+{
+  "domain": "sunster_wifi",
+  "name": "Sunster WiFi",
+  "codeowners": ["@sudo-random-thought"],
+  "config_flow": true,
+  "dependencies": [],
+  "documentation": "https://github.com/sudo-random-thought/Sunster",
+  "integration_type": "hub",
+  "iot_class": "cloud_polling",
+  "issue_tracker": "https://github.com/sudo-random-thought/Sunster/issues",
+  "requirements": [],
+  "version": "1.0.0"
+}

@@ -1,0 +1,54 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Connect to Sunster Cloud",
+        "description": "Sign in with your Sunster app account (email or phone number and password).",
+        "data": {
+          "account": "Account (Email or Phone)",
+          "password": "Password"
+        }
+      },
+      "device": {
+        "title": "Select Heater",
+        "description": "Choose the Sunster heater to add to Home Assistant.",
+        "data": {
+          "device_id": "Heater"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Re-authenticate Sunster Account",
+        "description": "Your Sunster Cloud credentials are no longer valid. Please re-enter them.",
+        "data": {
+          "account": "Account (Email or Phone)",
+          "password": "Password"
+        }
+      }
+    },
+    "error": {
+      "invalid_auth": "Invalid Sunster account or password.",
+      "cannot_connect": "Unable to connect to Sunster Cloud (booyoodapp.com).",
+      "no_devices": "No heaters found on this Sunster account.",
+      "unknown": "Unexpected error occurred."
+    },
+    "abort": {
+      "already_configured": "This Sunster heater is already configured.",
+      "no_devices": "No devices available to configure.",
+      "reauth_successful": "Re-authentication was successful."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Sunster WiFi Options",
+        "description": "Configure cloud polling interval and estimated diesel fuel burn rates (L/h).",
+        "data": {
+          "poll_interval": "Poll interval (seconds)",
+          "fuel_min_rate": "Level 1 fuel rate (L/h)",
+          "fuel_max_rate": "Level 10 fuel rate (L/h)",
+          "fuel_plus_rate": "Max Heat (Plus) fuel rate (L/h)"
+        }
+      }
+    }
+  }
+}

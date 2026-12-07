@@ -1,0 +1,143 @@
+# Compact Diesel Heater Dashboard (Sections View)
+#
+# Usage:
+# 1. Create a new dashboard in Home Assistant (Settings -> Dashboards -> Add Dashboard).
+# 2. Open Edit Dashboard -> Raw configuration editor, and paste this YAML.
+# 3. Find and replace "sunster_tb10" with your heater's entity prefix.
+
+views:
+  - title: Diesel Heater
+    path: heater
+    icon: mdi:fire
+    type: sections
+    max_columns: 2
+    badges:
+      - type: entity
+        entity: binary_sensor.sunster_tb10_online
+        name: Online
+      - type: entity
+        entity: sensor.sunster_tb10_running_status
+        name: Status
+      - type: entity
+        entity: binary_sensor.sunster_tb10_fault
+        name: Fault
+    sections:
+      - type: grid
+        title: Controls & Setpoints
+        cards:
+          - type: thermostat
+            entity: climate.sunster_tb10
+            name: Sunster TB10
+            features:
+              - type: climate-hvac-modes
+                hvac_modes:
+                  - "off"
+                  - heat
+                  - fan_only
+              - type: climate-preset-modes
+          - type: tile
+            entity: number.sunster_tb10_heat_level
+            name: Heat Level
+            color: deep-orange
+            features:
+              - type: numeric-input
+                style: slider
+            grid_options:
+              columns: 12
+              rows: 2
+          - type: tile
+            entity: select.sunster_tb10_operating_mode
+            name: Operating Mode
+            features:
+              - type: select-options
+            grid_options:
+              columns: 12
+              rows: 2
+          - type: tile
+            entity: switch.sunster_tb10_power
+            name: Power
+            color: amber
+            grid_options:
+              columns: 6
+              rows: 1
+          - type: tile
+            entity: switch.sunster_tb10_auto_start_stop
+            name: Auto Start/Stop
+            color: teal
+            grid_options:
+              columns: 6
+              rows: 1
+      - type: grid
+        title: Telemetry & Fuel
+        cards:
+          - type: tile
+            entity: sensor.sunster_tb10_ambient_temperature
+            name: Ambient Temp
+            grid_options:
+              columns: 6
+              rows: 1
+          - type: tile
+            entity: sensor.sunster_tb10_case_temperature
+            name: Case Temp
+            grid_options:
+              columns: 6
+              rows: 1
+          - type: tile
+            entity: sensor.sunster_tb10_supply_voltage
+            name: Voltage
+            grid_options:
+              columns: 6
+              rows: 1
+          - type: tile
+            entity: sensor.sunster_tb10_altitude
+            name: Altitude
+            grid_options:
+              columns: 6
+              rows: 1
+          - type: tile
+            entity: sensor.sunster_tb10_fuel_consumption_rate
+            name: Fuel Rate
+            grid_options:
+              columns: 6
+              rows: 1
+          - type: tile
+            entity: sensor.sunster_tb10_fuel_used
+            name: Fuel Used
+            grid_options:
+              columns: 6
+              rows: 1
+          - type: tile
+            entity: sensor.sunster_tb10_wifi_signal
+            name: WiFi Signal
+            grid_options:
+              columns: 6
+              rows: 1
+          - type: tile
+            entity: sensor.sunster_tb10_fault_code
+            name: Fault Code
+            grid_options:
+              columns: 6
+              rows: 1
+          - type: tile
+            entity: button.sunster_tb10_refresh_status
+            name: Refresh Status
+            grid_options:
+              columns: 6
+              rows: 1
+          - type: tile
+            entity: button.sunster_tb10_reset_fuel_used
+            name: Reset Fuel
+            grid_options:
+              columns: 6
+              rows: 1
+          - type: history-graph
+            title: Temperatures (24h)
+            hours_to_show: 24
+            entities:
+              - entity: sensor.sunster_tb10_ambient_temperature
+                name: Ambient
+              - entity: sensor.sunster_tb10_case_temperature
+                name: Case
+            grid_options:
+              columns: 12
+              rows: 4
