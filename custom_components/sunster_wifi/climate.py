@@ -203,13 +203,15 @@ class SunsterWifiClimate(CoordinatorEntity[SunsterWifiCoordinator], ClimateEntit
 
         if hvac_mode == HVACMode.FAN_ONLY:
             if not state or not state.is_on:
-                await self.coordinator.async_turn_on()
+                if not await self.coordinator.async_turn_on():
+                    return
             await self.coordinator.async_set_mode(RUN_MODE_VENTILATION)
             return
 
         if hvac_mode == HVACMode.HEAT:
             if not state or not state.is_on:
-                await self.coordinator.async_turn_on()
+                if not await self.coordinator.async_turn_on():
+                    return
             if state and state.run_mode == RUN_MODE_VENTILATION:
                 await self.coordinator.async_set_mode(self.coordinator.last_heating_mode)
 
@@ -220,7 +222,8 @@ class SunsterWifiClimate(CoordinatorEntity[SunsterWifiCoordinator], ClimateEntit
             return
         state = self.coordinator.data
         if not state or not state.is_on:
-            await self.coordinator.async_turn_on()
+            if not await self.coordinator.async_turn_on():
+                return
         await self.coordinator.async_set_mode(mode)
 
     async def async_set_temperature(self, **kwargs: Any) -> None:
@@ -238,5 +241,6 @@ class SunsterWifiClimate(CoordinatorEntity[SunsterWifiCoordinator], ClimateEntit
             return
         state = self.coordinator.data
         if state and state.run_mode in TEMP_MODES:
-            await self.coordinator.async_set_mode(RUN_MODE_LEVEL)
+            if not await self.coordinator.async_set_mode(RUN_MODE_LEVEL):
+                return
         await self.coordinator.async_set_level(level)

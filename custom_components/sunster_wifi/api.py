@@ -34,6 +34,14 @@ class SunsterOfflineError(SunsterApiError):
     """Device is offline or unreachable in the cloud."""
 
 
+class SunsterBusyError(SunsterApiError):
+    """The cloud refuses commands for now (heater still answering, or rate limit)."""
+
+
+class SunsterCommandFailedError(SunsterApiError):
+    """The heater did not confirm the command."""
+
+
 class SunsterCloudClient:
     """Async REST client for https://www.booyoodapp.com/api."""
 
@@ -275,6 +283,9 @@ class SunsterCloudClient:
                 )
             raise SunsterAuthError(message or "Authentication failed (401)")
 
+        if status == 429:
+            raise SunsterBusyError(message or "Too many requests")
+
         if status >= 400:
             raise SunsterApiError(f"HTTP {status} from {path}: {message}")
 
@@ -285,6 +296,10 @@ class SunsterCloudClient:
             lowered = message.lower()
             if "offline" in lowered or "not online" in lowered:
                 raise SunsterOfflineError(message or "Device is offline")
+            if "busy" in lowered or "too many requests" in lowered:
+                raise SunsterBusyError(message)
+            if "operation failed" in lowered:
+                raise SunsterCommandFailedError(message)
             if "token" in lowered or "auth" in lowered or "password" in lowered:
                 raise SunsterAuthError(message or f"Auth error (code {code})")
             raise SunsterApiError(message or f"API error (code {code}) on {path}")

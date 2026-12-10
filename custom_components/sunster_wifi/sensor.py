@@ -13,6 +13,7 @@ from homeassistant.components.sensor import (
     SensorStateClass,
 )
 from homeassistant.const import (
+    CONCENTRATION_PARTS_PER_MILLION,
     EntityCategory,
     SIGNAL_STRENGTH_DECIBELS_MILLIWATT,
     UnitOfElectricPotential,
@@ -112,6 +113,16 @@ SENSOR_DESCRIPTIONS: tuple[SunsterSensorDescription, ...] = (
         icon="mdi:alert-circle-outline",
         entity_category=EntityCategory.DIAGNOSTIC,
         value_fn=lambda s: s.fault_code,
+        attrs_fn=lambda s: {"message": s.fault_message},
+    ),
+    SunsterSensorDescription(
+        key="co",
+        name="Carbon Monoxide",
+        device_class=SensorDeviceClass.CO,
+        state_class=SensorStateClass.MEASUREMENT,
+        native_unit_of_measurement=CONCENTRATION_PARTS_PER_MILLION,
+        suggested_display_precision=1,
+        value_fn=lambda s: s.co_ppm,
     ),
     SunsterSensorDescription(
         key="fuel_rate",

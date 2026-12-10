@@ -71,6 +71,7 @@ def _install_ha_stubs() -> None:
 
     exc = types.ModuleType("homeassistant.exceptions")
     exc.ConfigEntryAuthFailed = type("ConfigEntryAuthFailed", (Exception,), {})
+    exc.HomeAssistantError = type("HomeAssistantError", (Exception,), {})
     sys.modules["homeassistant.exceptions"] = exc
 
     # helpers
@@ -101,6 +102,9 @@ def _install_ha_stubs() -> None:
 
         def async_set_updated_data(self, data):
             self.data = data
+
+        def async_update_listeners(self):
+            pass
 
         async def async_request_refresh(self):
             pass

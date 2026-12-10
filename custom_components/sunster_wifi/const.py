@@ -91,4 +91,12 @@ DEFAULT_SHIFT_MIN = 1
 DEFAULT_SHIFT_MAX = 10
 
 COMMAND_REFRESH_DELAY = 1.5
+# The cloud refuses commands sent too close together ("Too many requests. Retry in 2s.").
+COMMAND_MIN_GAP = 2.5
+# Waits between retries after "Device busy" or "Too many requests".
+COMMAND_BUSY_DELAYS = (2.5, 3, 4, 5)
+# Wait before the single retry after "Operation failed" (level / temperature only).
+COMMAND_FAILED_DELAY = 2
+# How long a confirmed value wins over an older value still in the cloud's copy.
+CONFIRMED_HOLD_SECONDS = 15
 API_TIMEOUT_SECONDS = 25

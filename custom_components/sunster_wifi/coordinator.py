@@ -2,21 +2,33 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass, field
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field, replace
 from datetime import timedelta
 import logging
 import re
+import time
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
-from .api import SunsterApiError, SunsterAuthError, SunsterCloudClient
+from .api import (
+    SunsterApiError,
+    SunsterAuthError,
+    SunsterBusyError,
+    SunsterCloudClient,
+    SunsterCommandFailedError,
+)
 from .const import (
     BUTTON_TO_MODE,
+    COMMAND_BUSY_DELAYS,
+    COMMAND_FAILED_DELAY,
+    COMMAND_MIN_GAP,
     COMMAND_REFRESH_DELAY,
+    CONFIRMED_HOLD_SECONDS,
     DEFAULT_FUEL_MAX_RATE,
     DEFAULT_FUEL_MIN_RATE,
     DEFAULT_FUEL_PLUS_RATE,
@@ -82,6 +94,8 @@ class SunsterDeviceState:
     rssi: int | None
     run_status: str | None
     fault_code: int
+    fault_message: str | None
+    co_ppm: float | None
     update_time: str | None
     product_model: str | None
     product_model_sn: str | None
@@ -153,9 +167,14 @@ def parse_device_payload(
     temp_unit = 1 if str(props.get("tunit") or "0").strip() == "1" else 0
     auto_start_stop = str(props.get("auto") or "0").strip() == "1"
     rssi = parse_int(props.get("rsi"))
+    # The cloud reports the RSSI magnitude ("59" = -59 dBm).
+    if rssi is not None and rssi > 0:
+        rssi = -rssi
 
     case_temp = parse_float(prop_map.get("ShT"))
-    voltage = parse_float(prop_map.get("Vol"))
+    voltage = parse_float(prop_map.get("vcc", prop_map.get("Vol")))
+    # CO ppm (heater CO sensor / paired CO remote): "CO": "0.0PPM" (fallback devicesProps.co).
+    co_ppm = parse_float(prop_map["CO"]) if "CO" in prop_map else parse_float(props.get("co"))
     altitude = parse_float(prop_map.get("Alt"))
     alt_str = str(prop_map.get("Alt") or "").lower()
     alu_raw = str(props.get("alu") or "").strip().lower()
@@ -164,7 +183,7 @@ def parse_device_payload(
     else:
         altitude_unit = "m"
 
-    raw_run_status = prop_map.get("runStatus")
+    raw_run_status = prop_map.get("runStatus", prop_map.get("OnOff"))
     run_status = (
         str(raw_run_status).strip()
         if raw_run_status is not None and str(raw_run_status).strip() not in {"", "--"}
@@ -173,7 +192,11 @@ def parse_device_payload(
 
     fault_info = payload.get("faultCode")
     fault_code = 0
+    fault_message = None
     if isinstance(fault_info, dict):
+        fmsg = fault_info.get("fmsg")
+        if fmsg:
+            fault_message = str(fmsg).replace("\uff0c", ", ").strip()
         parsed_fco = parse_int(fault_info.get("fco"))
         if parsed_fco is not None:
             fault_code = parsed_fco
@@ -212,6 +235,8 @@ def parse_device_payload(
         rssi=rssi,
         run_status=run_status,
         fault_code=fault_code,
+        fault_message=fault_message,
+        co_ppm=co_ppm,
         update_time=props.get("updateTime"),
         product_model=base_info.get("productModel") or base_info.get("productName"),
         product_model_sn=base_info.get("productModelSn"),
@@ -257,6 +282,11 @@ class SunsterWifiCoordinator(DataUpdateCoordinator[SunsterDeviceState]):
             plus_rate=fuel_plus_rate,
         )
         self._last_heating_mode: int = RUN_MODE_TEMPERATURE
+        self._command_lock = asyncio.Lock()
+        self._command_seq: dict[str, int] = {}
+        self._next_command_at = 0.0
+        # field name -> (value the heater confirmed, monotonic expiry)
+        self._confirmed: dict[str, tuple[Any, float]] = {}
 
     @property
     def last_heating_mode(self) -> int:
@@ -290,7 +320,7 @@ class SunsterWifiCoordinator(DataUpdateCoordinator[SunsterDeviceState]):
         )
         if state.run_mode in (RUN_MODE_LEVEL, *TEMP_MODES):
             self._last_heating_mode = state.run_mode
-        return state
+        return self._apply_confirmed(state)
 
     async def async_refresh_from_device(self) -> SunsterDeviceState:
         """Ask Booyood cloud to actively poll the heater, then update coordinator data."""
@@ -304,91 +334,174 @@ class SunsterWifiCoordinator(DataUpdateCoordinator[SunsterDeviceState]):
         state = parse_device_payload(
             self.device_id, self.device_name, payload, fuel=self.fuel
         )
+        state = self._apply_confirmed(state)
         self.async_set_updated_data(state)
         return state
 
-    async def _post_command_refresh(self) -> None:
-        """Wait briefly for the cloud device shadow to reflect the command, then refresh."""
+    def _apply_confirmed(self, state: SunsterDeviceState) -> SunsterDeviceState:
+        """Keep just-confirmed values until the cloud's copy catches up."""
+        now = time.monotonic()
+        for name, (value, expires) in list(self._confirmed.items()):
+            if now >= expires or getattr(state, name) == value:
+                del self._confirmed[name]
+        if not self._confirmed:
+            return state
+        return replace(state, **{k: v[0] for k, v in self._confirmed.items()})
+
+    async def _async_command(
+        self,
+        key: str,
+        send: Callable[[], Awaitable[dict[str, Any]]],
+        confirmed: dict[str, Any] | None = None,
+        *,
+        retry_failed: bool = False,
+    ) -> bool:
+        """Send one command and wait for the heater's confirmation.
+
+        The cloud answers only after the heater does, and refuses other commands
+        ("Device busy") meanwhile, so commands are sent one at a time. A newer
+        command with the same key replaces one that is waiting. Returns False if
+        this command was replaced and never confirmed.
+        """
+        seq = self._command_seq[key] = self._command_seq.get(key, 0) + 1
+
+        def replaced() -> bool:
+            return self._command_seq[key] != seq
+
+        async with self._command_lock:
+            busy_delays = iter(COMMAND_BUSY_DELAYS)
+            while True:
+                if replaced():
+                    return False
+                wait = self._next_command_at - time.monotonic()
+                if wait > 0:
+                    await asyncio.sleep(wait)
+                    continue  # a newer command may have come in meanwhile
+                try:
+                    try:
+                        await send()
+                    finally:
+                        self._next_command_at = time.monotonic() + COMMAND_MIN_GAP
+                    break
+                except SunsterBusyError as err:
+                    delay = next(busy_delays, None)
+                    if delay is None:
+                        raise HomeAssistantError(f"Heater: {err}") from err
+                except SunsterCommandFailedError as err:
+                    if replaced():
+                        return False
+                    if not retry_failed:
+                        raise HomeAssistantError(
+                            f"Heater did not confirm the command: {err}"
+                        ) from err
+                    retry_failed = False
+                    delay = COMMAND_FAILED_DELAY
+                except SunsterApiError as err:
+                    raise HomeAssistantError(f"Heater command failed: {err}") from err
+                await asyncio.sleep(delay)
+
+            if confirmed:
+                expires = time.monotonic() + CONFIRMED_HOLD_SECONDS
+                self._confirmed.update({k: (v, expires) for k, v in confirmed.items()})
+                if self.data is not None:
+                    self.data = replace(self.data, **confirmed)
+                    self.async_update_listeners()
+
         await asyncio.sleep(COMMAND_REFRESH_DELAY)
         await self.async_request_refresh()
+        return True
 
-    async def async_turn_on(self) -> None:
+    def _current_gear(self) -> int:
+        """Current heat level, or 3 when the heater does not report a valid one."""
+        gear = self.data.run_gear if self.data else None
+        return gear if gear is not None and 1 <= gear <= 10 else 3
+
+    async def async_turn_on(self) -> bool:
         """Power on the heater."""
-        await self.client.async_turn_on(self.device_id)
-        await self._post_command_refresh()
+        return await self._async_command(
+            "power", lambda: self.client.async_turn_on(self.device_id)
+        )
 
-    async def async_turn_off(self) -> None:
-        """Power off the heater."""
-        await self.client.async_turn_off(self.device_id)
-        await self._post_command_refresh()
+    async def async_turn_off(self) -> bool:
+        """Power off the heater, dropping any command still waiting."""
+        for key in self._command_seq:
+            self._command_seq[key] += 1
+        return await self._async_command(
+            "power", lambda: self.client.async_turn_off(self.device_id)
+        )
 
-    async def async_set_mode(self, run_mode: int) -> None:
+    async def async_set_mode(self, run_mode: int) -> bool:
         """Switch operating mode using current temp/gear fallbacks."""
-        state = self.data
-        temp_unit = state.temp_unit if state else 0
-        default_temp = 75 if temp_unit == 1 else 24
-        target_temp = (
-            int(round(state.target_temp))
-            if state and state.target_temp is not None
-            else default_temp
-        )
-        run_gear = (
-            state.run_gear
-            if state and state.run_gear is not None and 1 <= state.run_gear <= 10
-            else 3
-        )
-        await self.client.async_set_mode(
-            self.device_id,
-            run_mode=run_mode,
-            target_temp=target_temp,
-            temp_unit=temp_unit,
-            run_gear=run_gear,
-        )
-        if run_mode in (RUN_MODE_LEVEL, *TEMP_MODES):
+
+        def send() -> Awaitable[dict[str, Any]]:
+            state = self.data
+            temp_unit = state.temp_unit if state else 0
+            target = state.target_temp if state else None
+            if target is None:
+                target = 75 if temp_unit == 1 else 24
+            return self.client.async_set_mode(
+                self.device_id,
+                run_mode=run_mode,
+                target_temp=int(round(target)),
+                temp_unit=temp_unit,
+                run_gear=self._current_gear(),
+            )
+
+        done = await self._async_command("mode", send, {"run_mode": run_mode})
+        if done and run_mode in (RUN_MODE_LEVEL, *TEMP_MODES):
             self._last_heating_mode = run_mode
-        await self._post_command_refresh()
+        return done
 
-    async def async_set_temperature(self, target_temp: float) -> None:
+    async def async_set_temperature(self, target_temp: float) -> bool:
         """Set target temperature (switching into Temperature mode first if needed)."""
-        state = self.data
-        temp_unit = state.temp_unit if state else 0
-        current_mode = state.run_mode if state and state.run_mode else RUN_MODE_TEMPERATURE
+        target = int(round(target_temp))
+        confirmed: dict[str, Any] = {"target_temp": float(target)}
 
-        if current_mode not in TEMP_MODES:
-            run_gear = (
-                state.run_gear
-                if state and state.run_gear is not None and 1 <= state.run_gear <= 10
-                else 3
-            )
-            await self.client.async_set_mode(
+        def send() -> Awaitable[dict[str, Any]]:
+            state = self.data
+            temp_unit = state.temp_unit if state else 0
+            mode = state.run_mode if state and state.run_mode else RUN_MODE_TEMPERATURE
+            if mode not in TEMP_MODES:
+                confirmed["run_mode"] = RUN_MODE_TEMPERATURE
+                return self.client.async_set_mode(
+                    self.device_id,
+                    run_mode=RUN_MODE_TEMPERATURE,
+                    target_temp=target,
+                    temp_unit=temp_unit,
+                    run_gear=self._current_gear(),
+                )
+            confirmed.pop("run_mode", None)
+            return self.client.async_set_temperature(
                 self.device_id,
-                run_mode=RUN_MODE_TEMPERATURE,
-                target_temp=int(round(target_temp)),
+                target_temp=target,
                 temp_unit=temp_unit,
-                run_gear=run_gear,
+                run_mode=mode,
             )
+
+        done = await self._async_command("temperature", send, confirmed, retry_failed=True)
+        if done and "run_mode" in confirmed:
             self._last_heating_mode = RUN_MODE_TEMPERATURE
-        else:
-            await self.client.async_set_temperature(
-                self.device_id,
-                target_temp=int(round(target_temp)),
-                temp_unit=temp_unit,
-                run_mode=current_mode,
-            )
-        await self._post_command_refresh()
+        return done
 
-    async def async_set_level(self, level: int) -> None:
+    async def async_set_level(self, level: int) -> bool:
         """Set heater level / fan speed."""
-        state = self.data
-        current_mode = state.run_mode if state and state.run_mode else RUN_MODE_LEVEL
-        await self.client.async_set_level(
-            self.device_id,
-            run_gear=int(level),
-            run_mode=current_mode,
-        )
-        await self._post_command_refresh()
 
-    async def async_set_auto_start_stop(self, enabled: bool) -> None:
+        def send() -> Awaitable[dict[str, Any]]:
+            state = self.data
+            return self.client.async_set_level(
+                self.device_id,
+                run_gear=int(level),
+                run_mode=state.run_mode if state and state.run_mode else RUN_MODE_LEVEL,
+            )
+
+        return await self._async_command(
+            "level", send, {"run_gear": int(level)}, retry_failed=True
+        )
+
+    async def async_set_auto_start_stop(self, enabled: bool) -> bool:
         """Toggle Auto Start/Stop."""
-        await self.client.async_set_auto_start_stop(self.device_id, enabled)
-        await self._post_command_refresh()
+        return await self._async_command(
+            "auto",
+            lambda: self.client.async_set_auto_start_stop(self.device_id, enabled),
+            {"auto_start_stop": enabled},
+        )
