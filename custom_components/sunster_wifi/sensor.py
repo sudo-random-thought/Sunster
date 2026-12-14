@@ -137,6 +137,46 @@ SENSOR_DESCRIPTIONS: tuple[SunsterSensorDescription, ...] = (
 )
 
 
+# Air-heater sensors that also apply to liquid heaters.
+WATER_SHARED_KEYS = {"voltage", "run_status", "fault_code"}
+
+WATER_SENSOR_DESCRIPTIONS: tuple[SunsterSensorDescription, ...] = (
+    SunsterSensorDescription(
+        key="coolant_temp",
+        name="Coolant Temperature",
+        device_class=SensorDeviceClass.TEMPERATURE,
+        state_class=SensorStateClass.MEASUREMENT,
+        icon="mdi:coolant-temperature",
+        unit_fn=_temp_unit,
+        value_fn=lambda s: s.coolant_temp,
+    ),
+    SunsterSensorDescription(
+        key="target_temp",
+        name="Target Temperature",
+        device_class=SensorDeviceClass.TEMPERATURE,
+        unit_fn=_temp_unit,
+        value_fn=lambda s: s.target_temp,
+    ),
+    # devicesProps.srt: probably the configured run time; unit not confirmed.
+    SunsterSensorDescription(
+        key="heating_duration",
+        name="Heating Duration",
+        icon="mdi:timer-outline",
+        entity_category=EntityCategory.DIAGNOSTIC,
+        value_fn=lambda s: s.heating_duration,
+    ),
+    # devicesProps.rsi as sent; the scale on LTE controllers is not confirmed.
+    SunsterSensorDescription(
+        key="cellular_signal",
+        name="Cellular Signal",
+        icon="mdi:signal",
+        state_class=SensorStateClass.MEASUREMENT,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        value_fn=lambda s: s.signal_raw,
+    ),
+)
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
     entry: SunsterWifiConfigEntry,
@@ -144,6 +184,15 @@ async def async_setup_entry(
 ) -> None:
     """Set up Sunster WiFi sensor entities."""
     coordinator = entry.runtime_data
+    if coordinator.is_water:
+        async_add_entities(
+            SunsterWifiSensor(coordinator, entry, desc)
+            for desc in (
+                *WATER_SENSOR_DESCRIPTIONS,
+                *(d for d in SENSOR_DESCRIPTIONS if d.key in WATER_SHARED_KEYS),
+            )
+        )
+        return
     entities: list[SensorEntity] = [
         SunsterWifiSensor(coordinator, entry, desc) for desc in SENSOR_DESCRIPTIONS
     ]

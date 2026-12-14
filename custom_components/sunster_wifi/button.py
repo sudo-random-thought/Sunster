@@ -18,12 +18,10 @@ async def async_setup_entry(
 ) -> None:
     """Set up Sunster WiFi button entities."""
     coordinator = entry.runtime_data
-    async_add_entities(
-        [
-            SunsterRefreshButton(coordinator, entry),
-            SunsterResetFuelButton(coordinator, entry),
-        ]
-    )
+    entities: list[ButtonEntity] = [SunsterRefreshButton(coordinator, entry)]
+    if not coordinator.is_water:
+        entities.append(SunsterResetFuelButton(coordinator, entry))
+    async_add_entities(entities)
 
 
 class SunsterRefreshButton(CoordinatorEntity[SunsterWifiCoordinator], ButtonEntity):

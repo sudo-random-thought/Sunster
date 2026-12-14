@@ -23,6 +23,12 @@ CONF_DEVICE_ID = "device_id"
 CONF_DEVICE_NAME = "device_name"
 CONF_PRODUCT_MODEL = "product_model"
 CONF_DEVICE_SN = "device_sn"
+CONF_PRODUCT_TYPE = "product_type"
+
+# productType of liquid (coolant) parking heaters such as the LQ-4G.
+PRODUCT_TYPE_WATER = "WH"
+# Controller / model names of liquid heaters (air heaters are "YAH-...").
+WATER_MODEL_PREFIXES = ("YWH", "LQ", "SUNSTER LQ")
 
 CONF_POLL_INTERVAL = "poll_interval"
 CONF_FUEL_MIN_RATE = "fuel_min_rate"

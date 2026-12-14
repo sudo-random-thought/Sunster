@@ -18,6 +18,8 @@ async def async_setup_entry(
 ) -> None:
     """Set up Sunster WiFi select entities."""
     coordinator = entry.runtime_data
+    if coordinator.is_water:
+        return  # liquid heaters: only status and start/stop are known so far
     async_add_entities([SunsterOperatingModeSelect(coordinator, entry)])
 
 

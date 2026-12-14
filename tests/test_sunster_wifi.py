@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import hashlib
 import importlib.util
 from pathlib import Path
@@ -11,6 +12,10 @@ import unittest
 from typing import Any
 
 COMPONENT_DIR = Path(__file__).resolve().parents[1] / "custom_components" / "sunster_wifi"
+
+PLATFORM_FILES = (
+    "climate", "switch", "number", "select", "sensor", "binary_sensor", "button",
+)
 
 
 def _install_ha_stubs() -> None:
@@ -53,6 +58,7 @@ def _install_ha_stubs() -> None:
         BINARY_SENSOR="binary_sensor",
         BUTTON="button",
     )
+    const.CONCENTRATION_PARTS_PER_MILLION = "ppm"
     const.ATTR_TEMPERATURE = "temperature"
     const.EntityCategory = types.SimpleNamespace(DIAGNOSTIC="diagnostic", CONFIG="config")
     const.SIGNAL_STRENGTH_DECIBELS_MILLIWATT = "dBm"
@@ -138,6 +144,43 @@ def _install_ha_stubs() -> None:
     climate.HVACMode = types.SimpleNamespace(OFF="off", HEAT="heat", FAN_ONLY="fan_only")
     sys.modules["homeassistant.components.climate"] = climate
 
+    class _AnyName:
+        def __getattr__(self, name):
+            return name.lower()
+
+    @dataclasses.dataclass(frozen=True, kw_only=True)
+    class _SensorDescription:
+        key: str
+        name: str | None = None
+        icon: str | None = None
+        device_class: str | None = None
+        state_class: str | None = None
+        entity_category: str | None = None
+        native_unit_of_measurement: str | None = None
+        suggested_display_precision: int | None = None
+
+    for platform, names in {
+        "sensor": {
+            "RestoreSensor": type("RestoreSensor", (), {}),
+            "SensorEntity": type("SensorEntity", (), {}),
+            "SensorEntityDescription": _SensorDescription,
+            "SensorDeviceClass": _AnyName(),
+            "SensorStateClass": _AnyName(),
+        },
+        "number": {"NumberEntity": type("NumberEntity", (), {}), "NumberMode": _AnyName()},
+        "select": {"SelectEntity": type("SelectEntity", (), {})},
+        "switch": {"SwitchEntity": type("SwitchEntity", (), {})},
+        "button": {"ButtonEntity": type("ButtonEntity", (), {})},
+        "binary_sensor": {
+            "BinarySensorEntity": type("BinarySensorEntity", (), {}),
+            "BinarySensorDeviceClass": _AnyName(),
+        },
+    }.items():
+        mod = types.ModuleType(f"homeassistant.components.{platform}")
+        for name, value in names.items():
+            setattr(mod, name, value)
+        sys.modules[mod.__name__] = mod
+
 
 def _load_package() -> Any:
     """Load sunster_wifi submodules directly for testing."""
@@ -157,18 +200,19 @@ def _load_package() -> Any:
         setattr(pkg, sub, mod)
         spec.loader.exec_module(mod)
 
-    # Also load climate.py using a minimal __init__ stub
+    # Also load the platforms using a minimal __init__ stub
     pkg.SunsterWifiConfigEntry = object
     pkg.build_device_info = lambda coord, entry: {"identifiers": {("sunster_wifi", coord.device_id)}}
 
-    spec = importlib.util.spec_from_file_location(
-        f"{pkg_name}.climate", COMPONENT_DIR / "climate.py"
-    )
-    assert spec and spec.loader
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules[f"{pkg_name}.climate"] = mod
-    pkg.climate = mod
-    spec.loader.exec_module(mod)
+    for sub in (*PLATFORM_FILES, "diagnostics"):
+        spec = importlib.util.spec_from_file_location(
+            f"{pkg_name}.{sub}", COMPONENT_DIR / f"{sub}.py"
+        )
+        assert spec and spec.loader
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[f"{pkg_name}.{sub}"] = mod
+        setattr(pkg, sub, mod)
+        spec.loader.exec_module(mod)
     return pkg
 
 
@@ -383,6 +427,138 @@ class TestSunsterWifi(unittest.TestCase):
         self.assertEqual(clim.preset_mode, "Temperature")
         self.assertEqual(clim.fan_mode, "4")
         self.assertIn("fan_only", clim.hvac_modes)
+
+    @staticmethod
+    def _water_payload(on_off: int, vcc: str, coolant: str) -> dict[str, Any]:
+        return {
+            "devicesBaseInfo": {
+                "deviceId": "77",
+                "deviceName": "Anna's van",
+                "deviceSn": "SN0012345",
+                "status": "online",
+                "productType": "WH",
+                "productId": 45,
+                "productModel": "YWH-A2301LTEES",
+                "networkType": "Cellular",
+            },
+            "devicesProps": {
+                "onOff": on_off, "runT": "70", "srt": "60", "roT": coolant, "rsi": "23",
+                "latitude": "52.5200", "iccid": "8949000000000000000",
+            },
+            "properties": [
+                {"key": "vcc", "value": vcc},
+                {"key": "simNumber", "value": "0151"},
+            ],
+            "faultCode": {"fco": 0},
+            "ownerPhone": "+49 151",
+        }
+
+    def _entity_ids(self, payload: dict[str, Any]) -> tuple[dict[str, Any], Any]:
+        """Run every platform's setup and return the entities by unique id."""
+        state = self.pkg.coordinator.parse_device_payload("77", "LQ", payload)
+        coord = types.SimpleNamespace(device_id="77", data=state, is_water=state.is_water)
+        entry = types.SimpleNamespace(data={}, title="LQ", options={}, runtime_data=coord)
+        found: list[Any] = []
+
+        async def run():
+            for name in PLATFORM_FILES:
+                await getattr(self.pkg, name).async_setup_entry(
+                    None, entry, lambda ents: found.extend(ents)
+                )
+
+        asyncio.run(run())
+        return {e._attr_unique_id.removeprefix("77_"): e for e in found}, state
+
+    def test_water_heater_heating(self) -> None:
+        ents, state = self._entity_ids(self._water_payload(2, "13.1V", "64"))
+        self.assertTrue(state.is_water)
+        self.assertEqual(
+            set(ents),
+            {
+                "power", "refresh", "online", "fault", "voltage", "run_status",
+                "fault_code", "coolant_temp", "target_temp", "heating_duration",
+                "cellular_signal",
+            },
+        )
+        self.assertTrue(ents["power"].is_on)
+        self.assertEqual(ents["coolant_temp"].native_value, 64.0)
+        self.assertEqual(ents["target_temp"].native_value, 70.0)
+        self.assertEqual(ents["heating_duration"].native_value, 60)
+        self.assertEqual(ents["cellular_signal"].native_value, 23)
+        self.assertEqual(ents["voltage"].native_value, 13.1)
+
+    def test_water_heater_standby(self) -> None:
+        ents, _ = self._entity_ids(self._water_payload(0, "0V", "0"))
+        self.assertFalse(ents["power"].is_on)
+        self.assertIsNone(ents["coolant_temp"].native_value)
+        self.assertIsNone(ents["voltage"].native_value)
+
+    def test_air_heater_entities_unchanged(self) -> None:
+        payload = self._water_payload(2, "13.1V", "21")
+        payload["devicesBaseInfo"].update(productType="AH", productModel="YAH-A2409PW")
+        ents, state = self._entity_ids(payload)
+        self.assertFalse(state.is_water)
+        self.assertEqual(
+            set(ents),
+            {
+                "climate", "power", "auto_start_stop", "heat_level", "operating_mode",
+                "ambient_temp", "case_temp", "voltage", "altitude", "rssi", "run_status",
+                "fault_code", "co", "fuel_rate", "fuel_used", "online", "fault",
+                "refresh", "reset_fuel",
+            },
+        )
+        self.assertEqual(ents["ambient_temp"].native_value, 21.0)
+
+    def test_water_heater_detection(self) -> None:
+        check = self.pkg.coordinator.is_water_heater
+        self.assertTrue(check("WH"))
+        self.assertTrue(check("", "YWH-A2301LTEES"))
+        self.assertTrue(check(45, None, "LQ-4G"))
+        self.assertFalse(check("AH", "LQ-4G"))
+        self.assertFalse(check(None, "YAH-A2409PW", "TB10 WiFi"))
+
+    def test_refresh_without_status_keeps_state(self) -> None:
+        payload = self._water_payload(2, "13.1V", "64")
+
+        def responder(method, url, params, body, headers):
+            data = payload if method == "GET" else {}
+            return 200, {"code": 0, "data": data}
+
+        async def run():
+            client = self.pkg.api.SunsterCloudClient(_FakeSession(responder), "u", "p", token="t")
+            cls = self.pkg.coordinator.SunsterWifiCoordinator
+            coord = cls.__new__(cls)
+            coord.client, coord.device_id, coord.device_name = client, "77", "LQ"
+            coord.fuel = self.pkg.fuel.FuelEstimator()
+            coord._confirmed, coord._last_heating_mode = {}, 2
+            coord._water_hint, coord.last_payload = False, {}
+
+            async def refresh():
+                coord.data = await coord._async_update_data()
+
+            coord.async_request_refresh = refresh
+            state = await coord.async_refresh_from_device()
+            self.assertTrue(state.online)
+            self.assertTrue(coord.is_water)
+            self.assertEqual(coord.last_payload, payload)
+
+        asyncio.run(run())
+
+    def test_diagnostics_hide_private_details(self) -> None:
+        coord = types.SimpleNamespace(
+            is_water=True, last_update_success=True,
+            last_payload=self._water_payload(2, "13.1V", "64"),
+        )
+        entry = types.SimpleNamespace(runtime_data=coord, options={"poll_interval": 30})
+        diag = asyncio.run(self.pkg.diagnostics.async_get_config_entry_diagnostics(None, entry))
+        text = str(diag)
+        for secret in ("Anna", "SN0012345", "'77'", "52.52", "8949", "0151", "+49"):
+            self.assertNotIn(secret, text)
+        status = diag["status"]
+        self.assertEqual(status["devicesBaseInfo"]["productModel"], "YWH-A2301LTEES")
+        self.assertEqual(status["devicesProps"]["roT"], "64")
+        self.assertEqual(status["properties"][0], {"key": "vcc", "value": "13.1V"})
+        self.assertIn("iccid", status["devicesProps"])
 
 
 if __name__ == "__main__":

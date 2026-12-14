@@ -16,17 +16,17 @@ Control **Sunster WiFi** diesel heaters (such as the **Sunster TB10 / TB10Pro Wi
 
 | Model | Controller / Module | Connection | Status |
 |---|---|---|---|
-| **Sunster TB10WF / TB10Pro WiFi** | S-A2409PRO / A2409PW (`2BAZM-XMZTB10`) | WiFi + BT | Auth/discovery tested; live heater control **Untested** |
+| **Sunster TB10WF / TB10Pro WiFi** | S-A2409PRO / A2409PW (`2BAZM-XMZTB10`) | WiFi + BT | **Tested** on live hardware |
 | **Sunster SH W8** (8 kW split-type) | A2409PW panel | WiFi + BT | **Untested** |
 | **Sunster TP RO 9KW** (all-in-one) | A2409WB panel | WiFi + BT | **Untested** |
 | **Sunster TP BW** (8 kW all-in-one) | A2605 panel | WiFi + BT | **Untested** (if paired via Sunster app) |
 | **S-A2409PRO Upgrade Switch** | S-A2409PRO LCD switch | WiFi + BT | **Untested** |
 | **S-A2446 GSM/LTE Switch** | S-A2446 4G/5G LCD switch | 4G/LTE + BT | **Untested** |
+| **Sunster LQ-4G 5 kW** (liquid heater) | YWH-A2301LTEES | 4G/LTE | **Experimental**: status and start/stop, see [Liquid Heaters](#liquid-heaters-experimental) |
 
 ### Not Supported
 
 - **Bluetooth-only models** (e.g., TB10 BT, HTB1, TP B3, SH B2, S-DZ06 without WiFi/4G): No cloud link; use a local BLE integration such as [`Spettacolo83/homeassistant-diesel-heater`](https://github.com/Spettacolo83/homeassistant-diesel-heater).
-- **Liquid / Water Parking Heaters** (e.g., LQ1, LQ-4G; `productType: WH`): Use separate `/devices/iot/water/*` cloud endpoints not yet implemented here.
 - **RV Parking Air Conditioners** (e.g., S-AC1–S-AC4, DDK-KTD1/2; `productType: AC`).
 
 ---
@@ -86,6 +86,28 @@ All entity IDs below use `<device>` as your heater's entity prefix (for example 
 | `sensor` | `sensor.<device>_fuel_used` | Cumulative estimated fuel used (`L`, `total_increasing`, persisted across restarts) |
 | `binary_sensor` | `binary_sensor.<device>_online` | Cloud connectivity status (`online` / `offline`) |
 | `binary_sensor` | `binary_sensor.<device>_fault` | Problem indicator (`on` when `faultCode.fco != 0`) |
+
+---
+
+## Liquid Heaters (experimental)
+
+Liquid / coolant heaters (`productType: WH`, such as the **LQ-4G**) use the same cloud status and start/stop calls as the air heaters, so they get a smaller set of entities:
+
+| Entity | Description |
+|---|---|
+| `switch.<device>_power` | Start / stop the heater |
+| `sensor.<device>_coolant_temperature` | Coolant temperature (`roT`); unknown in standby |
+| `sensor.<device>_target_temperature` | Target temperature (`runT`), read-only |
+| `sensor.<device>_heating_duration` | Configured heating duration (`srt`) as sent by the cloud; unit not confirmed |
+| `sensor.<device>_supply_voltage` | Supply voltage; unknown in standby (the heater reports 0 V) |
+| `sensor.<device>_cellular_signal` | Signal value (`rsi`) as sent by the cloud; scale not confirmed |
+| `sensor.<device>_running_status`, `sensor.<device>_fault_code` | As above |
+| `binary_sensor.<device>_online`, `binary_sensor.<device>_fault` | As above |
+| `button.<device>_refresh_status` | As above |
+
+Changing the target temperature or duration is not supported yet, because the app's command for it is not known. Fuel use is not estimated.
+
+**Testing:** stay next to the heater the first time you start and stop it from Home Assistant. Then open the device page, choose **⋮ → Download diagnostics** once in standby and once while heating, and attach both files to an [issue](https://github.com/sudo-random-thought/Sunster/issues). Private details are hidden automatically, but look through the file before you post it.
 
 ---
 

@@ -19,13 +19,14 @@ from .const import (
     CONF_PASSWORD,
     CONF_POLL_INTERVAL,
     CONF_PRODUCT_MODEL,
+    CONF_PRODUCT_TYPE,
     DEFAULT_FUEL_MAX_RATE,
     DEFAULT_FUEL_MIN_RATE,
     DEFAULT_FUEL_PLUS_RATE,
     DEFAULT_POLL_INTERVAL,
     DOMAIN,
 )
-from .coordinator import SunsterWifiCoordinator
+from .coordinator import SunsterWifiCoordinator, is_water_heater
 
 PLATFORMS: list[Platform] = [
     Platform.CLIMATE,
@@ -86,6 +87,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: SunsterWifiConfigEntry) 
         fuel_min_rate=float(opts.get(CONF_FUEL_MIN_RATE, DEFAULT_FUEL_MIN_RATE)),
         fuel_max_rate=float(opts.get(CONF_FUEL_MAX_RATE, DEFAULT_FUEL_MAX_RATE)),
         fuel_plus_rate=float(opts.get(CONF_FUEL_PLUS_RATE, DEFAULT_FUEL_PLUS_RATE)),
+        water_hint=is_water_heater(
+            entry.data.get(CONF_PRODUCT_TYPE), entry.data.get(CONF_PRODUCT_MODEL)
+        ),
     )
 
     await coordinator.async_config_entry_first_refresh()

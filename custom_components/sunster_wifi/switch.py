@@ -19,12 +19,10 @@ async def async_setup_entry(
 ) -> None:
     """Set up Sunster WiFi switch entities."""
     coordinator = entry.runtime_data
-    async_add_entities(
-        [
-            SunsterPowerSwitch(coordinator, entry),
-            SunsterAutoStartStopSwitch(coordinator, entry),
-        ]
-    )
+    entities: list[SwitchEntity] = [SunsterPowerSwitch(coordinator, entry)]
+    if not coordinator.is_water:
+        entities.append(SunsterAutoStartStopSwitch(coordinator, entry))
+    async_add_entities(entities)
 
 
 class _SunsterBaseSwitch(CoordinatorEntity[SunsterWifiCoordinator], SwitchEntity):

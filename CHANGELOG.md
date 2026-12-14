@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.2.0
+
+- **Experimental support for liquid (coolant) heaters such as the Sunster LQ-4G** (`productType: WH`, controller `YWH-...`): power on/off, coolant temperature, target temperature (read-only), heating duration, supply voltage, cellular signal, running status and fault. Based on the API capture a community member shared; start/stop from Home Assistant still needs confirmation on real hardware.
+- Liquid heaters no longer get the air-heater thermostat, modes, heat level or fuel estimate. If you added one with an earlier version, delete it and add it again.
+- New **Download diagnostics** (device page): the last cloud status with account, serial, SIM, network and location details hidden.
+- Refresh Status reads the status separately when the cloud's refresh reply has none.
+
 ## v1.1.0
 
 - Parse the real cloud payload: Running Status from `OnOff`, supply voltage from `vcc`, Wi-Fi RSSI as negative dBm, fault message attribute.

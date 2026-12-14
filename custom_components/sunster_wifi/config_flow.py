@@ -27,6 +27,7 @@ from .const import (
     CONF_PASSWORD,
     CONF_POLL_INTERVAL,
     CONF_PRODUCT_MODEL,
+    CONF_PRODUCT_TYPE,
     DEFAULT_FUEL_MAX_RATE,
     DEFAULT_FUEL_MIN_RATE,
     DEFAULT_FUEL_PLUS_RATE,
@@ -145,6 +146,7 @@ class SunsterWifiConfigFlow(ConfigFlow, domain=DOMAIN):
                 CONF_DEVICE_NAME: device_name,
                 CONF_PRODUCT_MODEL: product_model,
                 CONF_DEVICE_SN: device_sn,
+                CONF_PRODUCT_TYPE: str(device.get("productType") or ""),
             },
         )
 
@@ -214,27 +216,32 @@ class SunsterWifiOptionsFlow(OptionsFlow):
             return self.async_create_entry(title="", data=user_input)
 
         opts = self.config_entry.options
-        schema = vol.Schema(
-            {
-                vol.Required(
-                    CONF_POLL_INTERVAL,
-                    default=opts.get(CONF_POLL_INTERVAL, DEFAULT_POLL_INTERVAL),
-                ): vol.All(
-                    vol.Coerce(int),
-                    vol.Range(min=MIN_POLL_INTERVAL, max=MAX_POLL_INTERVAL),
-                ),
-                vol.Required(
-                    CONF_FUEL_MIN_RATE,
-                    default=opts.get(CONF_FUEL_MIN_RATE, DEFAULT_FUEL_MIN_RATE),
-                ): vol.All(vol.Coerce(float), vol.Range(min=0.0, max=5.0)),
-                vol.Required(
-                    CONF_FUEL_MAX_RATE,
-                    default=opts.get(CONF_FUEL_MAX_RATE, DEFAULT_FUEL_MAX_RATE),
-                ): vol.All(vol.Coerce(float), vol.Range(min=0.0, max=5.0)),
-                vol.Required(
-                    CONF_FUEL_PLUS_RATE,
-                    default=opts.get(CONF_FUEL_PLUS_RATE, DEFAULT_FUEL_PLUS_RATE),
-                ): vol.All(vol.Coerce(float), vol.Range(min=0.0, max=5.0)),
-            }
-        )
-        return self.async_show_form(step_id="init", data_schema=schema)
+        fields: dict[Any, Any] = {
+            vol.Required(
+                CONF_POLL_INTERVAL,
+                default=opts.get(CONF_POLL_INTERVAL, DEFAULT_POLL_INTERVAL),
+            ): vol.All(
+                vol.Coerce(int),
+                vol.Range(min=MIN_POLL_INTERVAL, max=MAX_POLL_INTERVAL),
+            ),
+        }
+        coordinator = getattr(self.config_entry, "runtime_data", None)
+        if not (coordinator and coordinator.is_water):
+            # Fuel use is only estimated for air heaters.
+            fields.update(
+                {
+                    vol.Required(
+                        CONF_FUEL_MIN_RATE,
+                        default=opts.get(CONF_FUEL_MIN_RATE, DEFAULT_FUEL_MIN_RATE),
+                    ): vol.All(vol.Coerce(float), vol.Range(min=0.0, max=5.0)),
+                    vol.Required(
+                        CONF_FUEL_MAX_RATE,
+                        default=opts.get(CONF_FUEL_MAX_RATE, DEFAULT_FUEL_MAX_RATE),
+                    ): vol.All(vol.Coerce(float), vol.Range(min=0.0, max=5.0)),
+                    vol.Required(
+                        CONF_FUEL_PLUS_RATE,
+                        default=opts.get(CONF_FUEL_PLUS_RATE, DEFAULT_FUEL_PLUS_RATE),
+                    ): vol.All(vol.Coerce(float), vol.Range(min=0.0, max=5.0)),
+                }
+            )
+        return self.async_show_form(step_id="init", data_schema=vol.Schema(fields))

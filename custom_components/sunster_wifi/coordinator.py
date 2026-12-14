@@ -37,9 +37,11 @@ from .const import (
     DEFAULT_SHIFT_MIN,
     DOMAIN,
     ON_STATES,
+    PRODUCT_TYPE_WATER,
     RUN_MODE_LEVEL,
     RUN_MODE_TEMPERATURE,
     TEMP_MODES,
+    WATER_MODEL_PREFIXES,
 )
 from .fuel import FuelEstimator
 
@@ -70,6 +72,19 @@ def parse_int(value: Any) -> int | None:
     """Defensively extract an integer from numeric or string values."""
     num = parse_float(value)
     return int(round(num)) if num is not None else None
+
+
+def is_water_heater(product_type: Any, *models: Any) -> bool:
+    """Return True for liquid (coolant) heaters such as the LQ-4G."""
+    kind = str(product_type or "").strip().upper()
+    if kind == PRODUCT_TYPE_WATER:
+        return True
+    if kind in ("AH", "AC"):
+        return False
+    return any(
+        str(model or "").strip().upper().startswith(WATER_MODEL_PREFIXES)
+        for model in models
+    )
 
 
 @dataclass
@@ -107,6 +122,10 @@ class SunsterDeviceState:
     properties: dict[str, Any] = field(default_factory=dict)
     fuel_rate: float = 0.0
     fuel_total: float = 0.0
+    is_water: bool = False
+    coolant_temp: float | None = None
+    heating_duration: int | None = None
+    signal_raw: int | None = None
 
 
 def parse_device_payload(
@@ -166,7 +185,8 @@ def parse_device_payload(
     run_gear = parse_int(props.get("runG"))
     temp_unit = 1 if str(props.get("tunit") or "0").strip() == "1" else 0
     auto_start_stop = str(props.get("auto") or "0").strip() == "1"
-    rssi = parse_int(props.get("rsi"))
+    signal_raw = parse_int(props.get("rsi"))
+    rssi = signal_raw
     # The cloud reports the RSSI magnitude ("59" = -59 dBm).
     if rssi is not None and rssi > 0:
         rssi = -rssi
@@ -200,6 +220,20 @@ def parse_device_payload(
         parsed_fco = parse_int(fault_info.get("fco"))
         if parsed_fco is not None:
             fault_code = parsed_fco
+
+    is_water = is_water_heater(
+        base_info.get("productType") or payload.get("productType"),
+        base_info.get("productModel"),
+        base_info.get("productName"),
+    )
+    coolant_temp = None
+    if is_water:
+        # Liquid heaters report the coolant temperature in roT. In standby they
+        # report 0 V and no live readings, so neither value is real then.
+        coolant_temp, ambient_temp = ambient_temp, None
+        if voltage == 0:
+            voltage = None
+            coolant_temp = None
 
     fuel_rate = 0.0
     fuel_total = 0.0
@@ -248,6 +282,10 @@ def parse_device_payload(
         properties=prop_map,
         fuel_rate=fuel_rate,
         fuel_total=fuel_total,
+        is_water=is_water,
+        coolant_temp=coolant_temp,
+        heating_duration=parse_int(props.get("srt")) if is_water else None,
+        signal_raw=signal_raw,
     )
 
 
@@ -265,6 +303,7 @@ class SunsterWifiCoordinator(DataUpdateCoordinator[SunsterDeviceState]):
         fuel_min_rate: float = DEFAULT_FUEL_MIN_RATE,
         fuel_max_rate: float = DEFAULT_FUEL_MAX_RATE,
         fuel_plus_rate: float = DEFAULT_FUEL_PLUS_RATE,
+        water_hint: bool = False,
     ) -> None:
         super().__init__(
             hass,
@@ -276,6 +315,9 @@ class SunsterWifiCoordinator(DataUpdateCoordinator[SunsterDeviceState]):
         self.client = client
         self.device_id = str(device_id)
         self.device_name = device_name
+        self._water_hint = water_hint
+        # Last raw status reply, for the diagnostics download.
+        self.last_payload: dict[str, Any] = {}
         self.fuel = FuelEstimator(
             min_rate=fuel_min_rate,
             max_rate=fuel_max_rate,
@@ -287,6 +329,11 @@ class SunsterWifiCoordinator(DataUpdateCoordinator[SunsterDeviceState]):
         self._next_command_at = 0.0
         # field name -> (value the heater confirmed, monotonic expiry)
         self._confirmed: dict[str, tuple[Any, float]] = {}
+
+    @property
+    def is_water(self) -> bool:
+        """True for liquid (coolant) heaters such as the LQ-4G."""
+        return self._water_hint or bool(self.data and self.data.is_water)
 
     @property
     def last_heating_mode(self) -> int:
@@ -314,6 +361,7 @@ class SunsterWifiCoordinator(DataUpdateCoordinator[SunsterDeviceState]):
             raise ConfigEntryAuthFailed(f"Sunster authentication failed: {err}") from err
         except SunsterApiError as err:
             raise UpdateFailed(f"Error fetching Sunster device {self.device_id}: {err}") from err
+        self.last_payload = payload
 
         state = parse_device_payload(
             self.device_id, self.device_name, payload, fuel=self.fuel
@@ -330,6 +378,12 @@ class SunsterWifiCoordinator(DataUpdateCoordinator[SunsterDeviceState]):
             raise ConfigEntryAuthFailed(f"Sunster authentication failed: {err}") from err
         except SunsterApiError as err:
             raise UpdateFailed(f"Error refreshing Sunster device {self.device_id}: {err}") from err
+
+        if not isinstance(payload.get("devicesProps"), dict):
+            # The refresh was accepted but carried no status: read it separately.
+            await self.async_request_refresh()
+            return self.data
+        self.last_payload = payload
 
         state = parse_device_payload(
             self.device_id, self.device_name, payload, fuel=self.fuel
